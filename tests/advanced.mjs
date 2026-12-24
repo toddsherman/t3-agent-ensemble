@@ -70,7 +70,9 @@ function fixture(t) {
 }
 const outcome = (w, world, id) =>
   Effect.gen(function* () {
-    const end = yield* world.reaches(w, id, "completed", "stopped", "paused", "cancelled");
+    // The observers can run on a busy workstation. Preserve the assertions on order, overlap and results.
+    const end = yield* w.waitFor(id,r=>["completed","stopped","paused","cancelled"].includes(r.status))
+      .pipe(Effect.timeoutOption("45 seconds"));
     assert.ok(Option.isSome(end), "run did not settle");
     return end.value;
   });
@@ -280,7 +282,7 @@ function tracker(t, state) {
     .replaceAll("T3.pullRequests.", "tracker.pullRequests.")
     .replace("() => reviewThreads(url, head)", "async()=>host().comments??[]");
   mkdirSync(join(dir, "lib"));
-  copyFileSync(new URL("../lib/okf.mjs", import.meta.url), join(dir, "lib", "okf.mjs"));
+  for (const name of ["okf","activity","capabilities"]) copyFileSync(new URL("../lib/"+name+".mjs", import.meta.url), join(dir, "lib", name+".mjs"));
   writeFileSync(name, prefix + adapted);
   return { save, name };
 }

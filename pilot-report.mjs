@@ -294,7 +294,7 @@ function requests(rows) {
 
 // Never read post.* or inbox.* payloads into routine reports. Summaries
 // accept only the metadata fields explicitly chosen below.
-function ensembleMetrics(steps, timeline) {
+function ensembleMetrics(steps, timeline, version) {
   const entries = steps
     .filter((s) => s.audit && s.name.startsWith("audit."))
     .map((s) => [s.name.slice(6), parse(s.audit), s.started_at])
@@ -340,6 +340,44 @@ function ensembleMetrics(steps, timeline) {
   };
   const limits = group("limit").map(({ stage, reason, policy }) => ({ stage, reason, policy }));
   return {
+    // These count semantic requests, dispatched agent steps and their results
+    // separately. Native schema-correction turns remain in counts.corrections.
+    ...(version >= 15 ? { recovery: {
+      ...(version >= 17 ? {
+        diagnoses:group("diagnosis").length,
+        expiredPermissions:group("diagnosis").filter(x=>x.cause==="approval-expired").length,
+        productiveExtensions:group("diagnosis").filter(x=>x.strategy==="extend").length,
+        capabilityGaps:group("preflight").filter(x=>x.missing>0).length,
+        capabilityHandoffs:group("rerouted").filter(x=>x.cause==="capability").length,
+        freshAttempts:group("rerouted").length,
+        subdivisions:group("subdivision").length,
+        advisoryFallbacks:group("advisory").length,
+        recoveryPending:group("pending").length,
+      }:{}),
+      ...(version >= 16 ? {
+        disqualifiedCandidates:group("disqualified").length,
+        repairAttempts:group("repair").length,
+        verifiedRepairs:group("resolved").length,
+        repeatedFailures:[...group("repair"),...group("finalRepair")].filter(v=>v.repeated).length,
+        scopedReplans:group("repair").filter(v=>v.replan).length,
+        replacements:group("repair").filter(v=>v.replacement).length,
+        finalRepairs:group("finalRepair").length,
+        inheritedCommits:group("inherited").length,
+        linkedRecoveries:group("linked").length,
+        missingSubmissions:group("recovery").filter(v=>v.kind==="submission").length,
+        verifiedCriteria:get("delivery.final")?.criteria ?? 0,
+      }:{}),
+      correctionRequests: group("recovery").filter(v => v.kind === "format").length,
+      timeoutRequests: group("recovery").filter(v => v.kind === "timeout").length,
+      transportRequests: group("recovery").filter(v => v.kind === "transport").length,
+      dispatched: group("dispatch").filter(v => ["correction", "recovery"].includes(v.trigger)).length,
+      correctedReports: group("corrected").length,
+      resumedTurns: group("recovered").filter(v => v.status === "returned").length,
+      exhaustedCorrections: group("exhausted").length,
+      exhaustedTurns: group("recovered").filter(v => v.status === "exhausted").length,
+      acceptedCheckpoints: group("accepted").filter(v => v.kind === "checkpoint").length,
+      acceptedCommits: group("accepted").filter(v => v.kind === "commit").length,
+    } } : {}),
     oversight: policy.oversight,
     memoryEnabled: policy.memory,
     ...(snapshots.length ? { snapshots } : {}),
@@ -425,12 +463,18 @@ function ensembleOverview(runs) {
   const data = runs.flatMap((r) => (r.ensemble ? [r.ensemble] : []));
   const sum = (fn) => data.reduce((n, x) => n + fn(x), 0);
   const snapshots = data.flatMap((e) => e.snapshots ?? []);
+  const recoveries = data.flatMap((e) => e.recovery ?? []);
   const ratings = data.flatMap((e) => Object.values(e.feedback?.ratings ?? {}));
   const times = data.flatMap((e) =>
     e.feedback?.estimatedSavedMinutes == null ? [] : [e.feedback.estimatedSavedMinutes]
   );
   return {
     runs: data.length,
+    ...(recoveries.length ? { recovery: {
+      measuredRuns: recoveries.length,
+      ...Object.fromEntries([...new Set(recoveries.flatMap(r=>Object.keys(r)))].map(key =>
+        [key, recoveries.reduce((total, r) => total + (r[key] ?? 0), 0)])),
+    } } : {}),
     checkerCalls: sum((e) => e.checker.dispatches),
     checkerAgentMs: sum((e) => e.checker.agentMs),
     warnings: sum((e) => e.warnings),
@@ -547,7 +591,7 @@ export function summarize(run, steps, rows, now = Date.now()) {
     verified,
     base: sha(result.base) ?? audit.plan?.base ?? null,
     candidate: sha(result.candidate?.commit),
-    ensemble: ensembleMetrics(steps, timeline),
+    ensemble: ensembleMetrics(steps, timeline, run.version),
     elapsedMs: ms(Date.parse(run.started_at), elapsed),
     approvalMs: durations(spans("ask")).busyMs,
     ...durations(timeline.map((s) => [Date.parse(s.started), Date.parse(s.ended) || elapsed])),

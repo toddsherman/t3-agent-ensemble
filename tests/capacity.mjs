@@ -1,3 +1,7 @@
+function workflowSource() {
+  return readFileSync(workflow, "utf8").replace(/"\.\/lib\/(activity|capabilities)\.mjs"/g, (_,name) =>
+    JSON.stringify(new URL("../lib/"+name+".mjs",import.meta.url).href));
+}
 // Use the pinned loader, workflow server and SQLite store. The test transport
 // can hold its answers until the expected number of agents actually started.
 import assert from "node:assert/strict";
@@ -10,6 +14,7 @@ import {
   existsSync,
   symlinkSync,
   readlinkSync,
+  renameSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -120,8 +125,8 @@ const outcome = (w, world, id, width = 1) =>
     // The pinned harness stops observing after 10s. Merging 18 real Git
     // commits can exceed that even when every worker has already finished.
     // Extend only the observation window, keeping the launch barrier intact.
-    const end = yield* width === 18
-      ? w.waitFor(id, (run) => states.includes(run.status)).pipe(Effect.timeoutOption("25 seconds"))
+    const end = yield* width > 1
+      ? w.waitFor(id, (run) => states.includes(run.status)).pipe(Effect.timeoutOption("45 seconds"))
       : world.reaches(w, id, ...states);
     assert.ok(Option.isSome(end), "run did not settle");
     return end.value;
@@ -482,7 +487,7 @@ for (const [mode, input, problem] of [
 // Evaluate the same pure controller with deterministic durations, avoiding
 // several minutes of sleeping and nondeterministic wall-clock assertions.
 test("capacity / sustained slowdown, quality penalty, bounded recovery and fixed mode", async () => {
-  const source = readFileSync(workflow, "utf8");
+  const source = workflowSource();
   const extract = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
   const code = stripTypeScriptTypes(
     extract("function effectiveLimit", "// Slot choice") +
@@ -1107,7 +1112,7 @@ for (const [mode, fail] of [
   ["no ack", /acknowledge/],
   ["legacy ack"],
   ["duplicate manifests", /Two verification manifests/],
-  ["bad inputs", /Invalid generated/],
+  ["bad inputs", /cases: expected 2–8 distinct inputs.*exhausted/],
   ["invalid contract", /Invalid or duplicate/],
   ["partial merge"],
 ])
@@ -1160,8 +1165,14 @@ for (const [mode, fail] of [
       const s = turn.origin.step;
       seen.push(s);
       if (s === "plan") return { output: plan };
-      if (s === "challenge-0")
+      if (/^challenge-0(?:-correct-[12])?$/.test(s)) {
+        if (s.includes("correct")) {
+          assert.equal(mode, "bad inputs");
+          assert.match(turn.prompt, /cases: expected 2–8 distinct inputs/);
+          assert.ok(turn.thread);
+        }
         return { output: { base, cases: mode === "bad inputs" ? ["x", "x"] : ["Orbit Ⅱ", "Orbit II"] } };
+      }
       if (s.startsWith("worker-")) {
         const i = Number(s.at(-1)),
           parent = turn.launch.workspace.baseRef;
@@ -1177,6 +1188,11 @@ for (const [mode, fail] of [
           commits.push(change(commits.at(-1), "f1.js", "Orbit II"));
         final = combine(commits);
         return passed(final);
+      }
+      if (mode === "together" && s==="verify-candidate") {
+        assert.equal(turn.launch.workspace.baseRef,final);
+        assert.equal(git("show",final+":f1.js"),"Orbit II");
+        return {output:{...review(final).output,checks:review(final).output.checks.map(c=>({...c,criteria:[1,2,3]}))}};
       }
       if (s === "repair-integration") {
         assert.match(turn.prompt, /Inconsistent series rule/);
@@ -1203,6 +1219,9 @@ for (const [mode, fail] of [
               assert.equal(end.status, "stopped", end.detail);
               assert.match(end.detail, fail);
               assert.ok(!seen.includes("repair-integration"));
+              if (mode === "bad inputs") assert.deepEqual(seen, [
+                "plan", "challenge-0", "challenge-0-correct-1", "challenge-0-correct-2",
+              ]);
             } else {
               assert.equal(end.status, "completed", end.detail);
               assert.equal(end.result.candidate.commit, final);
@@ -1275,7 +1294,7 @@ for (const mode of ["parallel", "queued", "duplicate", "dirty", "over-limit", "s
               // The real 15-second slot check exceeds the ordinary 10-second harness wait.
               const done = yield* w
                 .waitFor(runId, (r) => ["stopped", "completed", "paused"].includes(r.status))
-                .pipe(Effect.timeoutOption("25 seconds"));
+                .pipe(Effect.timeoutOption("45 seconds"));
               assert.ok(Option.isSome(done));
             }
             const end = yield* outcome(w, world, runId);
@@ -1427,7 +1446,7 @@ test("B36 / a delayed refresh cannot overwrite a newer verified result", async (
     rmSync(sandbox, { recursive: true, force: true });
   });
   // Only the scheduling barrier differs from the installed source.
-  const source = readFileSync(workflow, "utf8")
+  const source = workflowSource()
     .replace('"./lib/okf.mjs"', JSON.stringify(new URL("../lib/okf.mjs", import.meta.url).href))
     .replace(
       "stageSnapshot(key, base, view)",
@@ -1505,7 +1524,7 @@ test("B36 / the full 24-record bundle leaves prompt and audit limits intact", as
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const file = join(folder, "seeded.ts");
   // Seed only the disposable T3 database. The production workflow reads it normally.
-  const original = readFileSync(workflow, "utf8").replace(
+  const original = workflowSource().replace(
     '"./lib/okf.mjs"',
     JSON.stringify(new URL("../lib/okf.mjs", import.meta.url).href)
   );
@@ -1560,3 +1579,261 @@ test("B36 / the full 24-record bundle leaves prompt and audit limits intact", as
     file
   );
 });
+
+// Reproduce the five observed violations using only lengths. No real prompts,
+// names, responses, repositories or provider calls enter these fixtures.
+test("v15 / report validation / concurrent oversized checkpoints and checkers preserve three completed siblings", async (t) => {
+  const { project, base, change, combine, git } = fixture(t);
+  const sizes = [3367, 771, 2283, 2289];
+  const reports = { 1: [2103, 1544], 3: [1721, 1466] };
+  const jobs = assignments(7);
+  for (const j of jobs.slice(0, 4)) j.assessment = hard;
+  const calls = new Map(), commits = [];
+  let candidate;
+  const agent = (turn) => {
+    const s = turn.origin.step;
+    assert.match(turn.prompt, /Output contract for t3_submit_output/);
+    assert.doesNotMatch(turn.prompt, /\bundefined\b/);
+    assert.ok(!calls.has(s), "Repeated " + s);
+    calls.set(s, turn.thread ?? "thread-" + turn.key);
+    if (s === "plan") return { output: planOf(jobs) };
+    if (s === "integrate") return passed(candidate = combine(commits));
+    if (s === "verify-candidate") return review(candidate);
+    const i = Number(s.split("-")[1]);
+    const prior = s.replace(/-correct-1$/, "");
+    const correction = prior !== s;
+    if (correction) {
+      assert.match(turn.prompt, /Do not redo work/);
+      assert.deepEqual(turn.thread, calls.get(prior));
+      assert.ok(!turn.launch);
+    }
+    if (prior.endsWith("-check-base")) {
+      assert.match(turn.prompt, /finding.*900.*evidence.*1200/s);
+      const [a, b] = reports[i] ?? [100, 200];
+      if (correction) {
+        assert.match(turn.prompt, new RegExp("finding: " + a + " characters exceeds maximum 900"));
+        assert.match(turn.prompt, new RegExp("evidence: " + b + " characters exceeds maximum 1200"));
+        return checker("concern");
+      }
+      return { output: { verdict: "concern", finding: "F".repeat(a), evidence: "E".repeat(b) } };
+    }
+    if (s.endsWith("-check-diff")) return checker();
+    assert.match(turn.prompt, /Checkpoint summary.*1600.*response.*900.*600/s);
+    if (i < 4 && !prior.includes("continue")) {
+      if (correction) {
+        assert.match(turn.prompt, new RegExp("summary: " + sizes[i] + " characters exceeds maximum 1600"));
+        return handoff();
+      }
+      return { output: { ...handoff().output, summary: "s".repeat(sizes[i]) } };
+    }
+    assert.ok(!commits[i]);
+    if (i < 4) {
+      assert.equal(s, "worker-" + i + "-continue-0");
+      assert.deepEqual(turn.thread, calls.get("worker-" + i));
+      assert.match(turn.prompt, /A checker concern requires a response/);
+    }
+    commits[i] = change(base, jobs[i].files[0], "result " + i);
+    return { output: { ...passed(commits[i]).output, response: "Tested this boundary" } };
+  };
+  await expectRun("lengths", agent, Effect.fn(function* (world) {
+    return yield* world.server(Effect.fn(function* (w) {
+      const { runId } = yield* w.start("agent-ensemble", runInput(project), { idempotencyKey: "lengths" });
+      const end = yield* outcome(w, world, runId, 18);
+      assert.equal(end.status, "completed", end.detail);
+      const rec = records((yield* w.get(runId)).steps);
+      assert.equal(Object.keys(rec).filter(k => k.startsWith("recovery.")).length, 5);
+      assert.equal(Object.keys(rec).filter(k => k.startsWith("corrected.")).length, 5);
+      assert.equal(Object.keys(rec).filter(k => k.startsWith("accepted.")).length, 11);
+      assert.equal(commits.length, 7);
+      for (const [i, commit] of commits.entries()) {
+        assert.equal(rec["accepted.worker-" + i].commit, commit);
+        git("merge-base", "--is-ancestor", commit, candidate);
+      }
+      assert.equal(end.result.verification.reports.at(-1).commit, candidate);
+      assert.equal(end.result.verification.reports.at(-1).status, "passed");
+      return [];
+    }));
+  }));
+});
+
+for (const mode of ["limit", "mutated", "deadline", "uncertain", "manual", "repeated timeout", "dirty", "success", "budget"])
+  test("v15 / isolated recovery / " + mode, async (t) => {
+    const { project, base, change, combine } = fixture(t);
+    const seen = [];
+    let owner, head;
+    const agent = (turn) => {
+      const s = turn.origin.step;
+      seen.push(s);
+      if (s === "plan") return { output: planOf([]) };
+      if (s === "verify-candidate") return review(head);
+      if (s === "integrate") owner = "thread-" + turn.key;
+      else assert.deepEqual(turn.thread, owner);
+      if (["deadline", "uncertain", "manual", "repeated timeout"].includes(mode)) {
+        if (s === "integrate" || mode === "repeated timeout") return {
+          ending: "stopped",
+          detail: mode === "manual" ? "user interrupted" :
+            "it was not done after 30m" + (mode === "uncertain" ? "; its turn could not be stopped" : ""),
+        };
+        assert.match(turn.prompt, /Do only the unfinished portion/);
+        return passed(head = combine([change(base, "done", "done")]));
+      }
+      if (s === "integrate-continue-0") return passed(head = combine([change(base, "done", "done")]));
+      if (mode === "dirty") writeFileSync(join(project, "unexpected"), "unrelated edit");
+      if (s === "integrate-correct-1" && mode === "mutated") return passed("a".repeat(40));
+      if (s === "integrate-correct-2" && mode === "success")
+        return { output: { ...handoff().output, summary: "📚".repeat(800) } };
+      return { output: { ...handoff().output, summary: "📚".repeat(800) + "x" } };
+    };
+    await expectRun(mode, agent, Effect.fn(function* (world) {
+      return yield* world.server(Effect.fn(function* (w) {
+        const input = runInput(project);
+        if (mode === "budget") input.budget = { maxDispatches: 3 };
+        const { runId } = yield* w.start("agent-ensemble", input, { idempotencyKey: mode.replaceAll(" ", "-") });
+        const end = yield* outcome(w, world, runId);
+        const rec = records((yield* w.get(runId)).steps);
+        assert.equal(end.status, ["success", "deadline"].includes(mode) ? "completed" : "stopped", end.detail);
+        const additional = seen.filter(s => /-recover|-correct/.test(s));
+        assert.equal(additional.length, ({limit:2, success:2, mutated:1, deadline:1, "repeated timeout":1})[mode] ?? 0, seen.join(","));
+        if (mode === "limit") assert.match(end.detail, /1601.*1600.*exhausted/);
+        if (mode === "dirty") assert.match(end.detail, /changed before recovery/);
+        if (mode === "mutated") assert.match(end.detail, /protected fields/);
+        if (mode === "budget") assert.match(end.detail, /dispatches/);
+        if (mode === "deadline") assert.equal(rec["recovered.integrate-recover"].kind, "timeout");
+        return [];
+      }));
+    }));
+  });
+
+test("v15 / native monitor replays a paused correction across server restart without relaunching siblings", async (t) => {
+  const { project, base, change, combine } = fixture(t);
+  const dir = mkdtempSync(join(tmpdir(), "v15-resume-"));
+  const unavailable = join(dir, "temporarily-offline");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Use the real T3 pause/sweep machinery. Only the first delay is compressed
+  // in the fast suite. AE_TEST_REAL_SWEEP also exercises the installed delay.
+  const file = join(dir, "recovery.ts");
+  const src = workflowSource();
+  assert.match(src, /resumeAfter: \["1 minute", "5 minutes", "20 minutes"\]/);
+  writeFileSync(file, src.replace('"./lib/okf.mjs"', JSON.stringify(new URL("../lib/okf.mjs", import.meta.url).href))
+    .replace('resumeAfter: ["1 minute"', 'resumeAfter: ["1 second"'));
+  const jobs = assignments(2);
+  jobs[1].dependsOn = ["job-1"];
+  jobs[1].assessment = hard;
+  const turns = new Map();
+  let first, second, candidate;
+  const agent = turn => {
+    const s = turn.origin.step;
+    assert.ok(!turns.has(s), "Duplicate dispatch " + s);
+    turns.set(s, turn.thread ?? "thread-" + turn.key);
+    if (s === "plan") return { output: planOf(jobs) };
+    if (s === "worker-0") return passed(first = change(base, "f0.js", "one"));
+    if (s === "worker-1") return handoff();
+    if (s.startsWith("worker-1-check-")) return checker();
+    if (s === "worker-1-continue-0") {
+      second = change(first, "f1.js", "two");
+      renameSync(project, unavailable);
+      return { output: { ...passed(second).output, messages: [{kind:"DISCOVERY", to:"integrate", text:"X".repeat(601)}] } };
+    }
+    if (s === "worker-1-continue-0-correct-1") {
+      assert.equal(turn.thread, turns.get("worker-1"));
+      assert.match(turn.prompt, /messages.0.text: 601 characters exceeds maximum 600/);
+      return { output: { ...passed(second).output, messages: [{kind:"DISCOVERY", to:"integrate", text:"Shortened"}] } };
+    }
+    if (s === "integrate") return passed(candidate = combine([first, second]));
+    if (s === "verify-candidate") return review(candidate);
+    throw Error("Unexpected stage " + s);
+  };
+  await expectRun("restart recovery", agent, Effect.fn(function* (world) {
+    const paused = yield* world.server(Effect.fn(function* (w) {
+      const { runId } = yield* w.start("agent-ensemble", { ...runInput(project), originThread:"synthetic-chat" },
+        { idempotencyKey:"restart" });
+      const run = yield* outcome(w, world, runId);
+      assert.equal(run.status, "paused", run.detail);
+      assert.ok(run.resumesAt);
+      assert.equal(run.subject?.key, "synthetic-chat");
+      const rec = records((yield* w.get(runId)).steps);
+      assert.equal(rec["accepted.worker-0"].commit, first);
+      assert.equal(rec["accepted.worker-1-checkpoint-0"].base, first);
+      assert.ok(!turns.has("worker-1-continue-0-correct-1"));
+      return run;
+    }));
+    renameSync(unavailable, project);
+    yield* Effect.sleep(Math.max(1, Date.parse(paused.resumesAt) - Date.now() + 30));
+    return yield* world.server(Effect.fn(function* (w) {
+      yield* w.sweep;
+      const end = yield* outcome(w, world, paused.runId);
+      assert.equal(end.status, "completed", end.detail);
+      assert.equal(end.result.candidate.commit, second);
+      const rec = records((yield* w.get(paused.runId)).steps);
+      assert.equal(rec["accepted.worker-0"].commit, first);
+      assert.equal(rec["accepted.worker-1"].commit, second);
+      assert.equal(rec["corrected.worker-1-continue-0"].attempts, 1);
+      assert.equal(world.turns.length, turns.size);
+      return [];
+    }));
+  }), process.env.AE_TEST_REAL_SWEEP === "1" ? workflow : file);
+});
+
+for (const scenario of ["block cannot become clear", "preserve block", "reviewer cannot switch SHA", "native schema", "lost transport"])
+  test("v15 / evidence and retry boundaries / " + scenario, async (t) => {
+    const { project, base, change, combine } = fixture(t);
+    const seen = [];
+    let sha, lastThread;
+    const agent = (turn) => {
+      const s = turn.origin.step;
+      seen.push(s);
+      if (s === "plan") return { output: planOf([]) };
+      if (s === "integrate" && scenario.includes("block")) return handoff();
+      if (s === "integrate-check-base") {
+        assert.match(turn.prompt, /900.*1200/s);
+        return { output: { ...checker("block").output, finding: "x".repeat(901) } };
+      }
+      if (s === "integrate-check-base-correct-1")
+        return checker(scenario === "preserve block" ? "block" : "clear");
+      if (s === "integrate") {
+        if (scenario === "native schema") {
+          if (!sha) {
+            sha = combine([change(base, "done", "done")]);
+            lastThread = "thread-" + turn.key;
+            return {output:{status:"ready", commit:sha}};
+          }
+          assert.equal(turn.thread, lastThread);
+          assert.match(turn.prompt, /Do not redo the work/);
+          return passed(sha);
+        }
+        if (scenario === "lost transport") {
+          lastThread = "thread-" + turn.key;
+          return failure("ECONNRESET");
+        }
+        return passed(sha = combine([change(base, "done", "done")]));
+      }
+      if (s === "integrate-recover") {
+        assert.equal(turn.thread, lastThread);
+        return passed(sha = combine([change(base, "done", "done")]));
+      }
+      if (s === "verify-candidate" && scenario === "reviewer cannot switch SHA")
+        return { output:{ ...review(sha).output, summary:"" } };
+      if (s === "verify-candidate-correct-1") return review(base);
+      if (s === "verify-candidate") return review(sha);
+      throw Error("Unexpected " + s);
+    };
+    await expectRun(scenario, agent, Effect.fn(function* (world) {
+      return yield* world.server(Effect.fn(function* (w) {
+        const input = { ...runInput(project), oversight: scenario.includes("block") ? "always" : "off" };
+        const { runId } = yield* w.start("agent-ensemble", input, {idempotencyKey:"boundaries"});
+        const end = yield* outcome(w, world, runId);
+        if (scenario === "native schema" || scenario === "lost transport") {
+          assert.equal(end.status, "completed", end.detail);
+          assert.equal(seen.filter(s => s === "integrate").length, 2);
+          assert.equal(seen.includes("integrate-recover"), scenario === "lost transport");
+          assert.equal(end.result.candidate.commit, sha);
+        } else {
+          assert.equal(end.status, "stopped", end.detail);
+          assert.match(end.detail, scenario === "preserve block" ? /Checker stopped/ : /changed protected fields/);
+          assert.equal(seen.filter(s => s.endsWith("-correct-1")).length, 1);
+          assert.ok(!seen.some(s => s.startsWith("repair-")));
+        }
+        return [];
+      }));
+    }));
+  });

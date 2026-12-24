@@ -3,12 +3,17 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 node "$here/audit.mjs"
-node "$here/okf.mjs"
-node "$here/activation.mjs"
-node "$here/measurement.mjs"
-node "$here/../field/accept.mjs" "$here/.."
-node "$here/../field/accept-providers.mjs" "$here/.."
-node "$here/field.mjs"
+if [[ -f "$here/activity.mjs" ]]; then node "$here/activity.mjs"; fi
+if [[ -f "$here/capabilities.mjs" ]]; then node "$here/capabilities.mjs"; fi
+if [[ -f "$here/okf.mjs" ]]; then node "$here/okf.mjs"; fi
+if [[ -f "$here/activation.mjs" ]]; then node "$here/activation.mjs"; fi
+# Historical B22 proposal copies include only the original workflow and report.
+if [[ -f "$here/../pilot-time.mjs" ]]; then
+  node "$here/measurement.mjs"
+  node "$here/../field/accept.mjs" "$here/.."
+  node "$here/../field/accept-providers.mjs" "$here/.."
+  node "$here/field.mjs"
+fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/team-check.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -32,6 +37,20 @@ for folder in "$PWD"/t3/packages/*; do
   fi
 done
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
-node "$here/verify.mjs" "$work/t3"
-node "$here/advanced.mjs" "$work/t3"
-node "$here/capacity.mjs" "$work/t3"
+# Each file owns its own temporary T3 profile. Keep serialized execution as
+# the default for small hosts and allow independent suites on larger hosts.
+run_suites() {
+  for name in "$@"; do
+    if [[ -f "$here/$name.mjs" ]]; then node "$here/$name.mjs" "$work/t3" || return 1; fi
+  done
+}
+if [[ "${AE_TEST_PARALLEL:-0}" == 1 ]]; then
+  run_suites verify >verify.log 2>&1 & p1=$!
+  run_suites capacity recovery >capacity.log 2>&1 & p2=$!
+  run_suites advanced resilience delivery >delivery.log 2>&1 & p3=$!
+  status=0
+  for pid in "$p1" "$p2" "$p3"; do wait "$pid" || status=1; done
+  cat verify.log capacity.log delivery.log
+  exit "$status"
+fi
+run_suites verify advanced capacity recovery resilience delivery

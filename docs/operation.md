@@ -6,6 +6,39 @@ Install only after reading the workflow. T3 runs it locally with access to Git, 
 
 The default paths assume the standard T3 profile. For a custom profile, use the same `T3CODE_HOME` for the server and reports, and check the server's workflow directory. The optional chat enrollment helper assumes the default location. T3 must be able to find Node 26 for the pinned checks. Desktop notification requests use macOS. Look in the journal for the actual routing events.
 
+## Install
+
+Use a clean checkout of `main`. Enable **Settings → Labs → Workflows** in T3. Review the model and provider IDs at the top of [agent-ensemble.ts](../agent-ensemble.ts) and adjust them to match the accounts you want to use. The [starter policy](../examples/concurrency.json) enables Codex and Claude Agent only, with a shared ceiling of two. Set unwanted providers to zero. An enabled provider may receive files and project context.
+
+From the repository root, use these commands for a **fresh default profile**. They refuse an existing installation or policy. The older `team-pilot` directory name keeps scheduler settings compatible.
+
+```sh
+(
+  set -eu
+  umask 077
+  root="$HOME/.t3"
+  for file in workflows/agent-ensemble.ts workflows/agent-ensemble-v17.ts \
+    workflows/lib/okf.mjs workflows/lib/activity.mjs workflows/lib/capabilities.mjs \
+    team-pilot/concurrency.json agent-ensemble/pilot-activation.mjs agent-ensemble/lib/activity.mjs
+  do
+    if test -e "$root/$file" || test -L "$root/$file"; then
+      echo "Review the existing installation at $root/$file" >&2
+      exit 1
+    fi
+  done
+  mkdir -p "$root/workflows/lib" "$root/team-pilot" "$root/agent-ensemble/lib"
+  cp examples/concurrency.json "$root/team-pilot/concurrency.json"
+  cp lib/okf.mjs lib/activity.mjs lib/capabilities.mjs "$root/workflows/lib/"
+  cp lib/activity.mjs "$root/agent-ensemble/lib/"
+  cp pilot-activation.mjs "$root/agent-ensemble/"
+  cp agent-ensemble.ts "$root/workflows/agent-ensemble-v17.ts"
+)
+```
+
+Verify that the T3 Workflows view lists `agent-ensemble` version 17. The scheduled monitor should skip an idle sweep without starting agents. For an upgrade, back up the existing definitions, helpers, policy and launcher. Keep earlier definitions and their imports intact for replay. Use distinct helper filenames and update the corresponding imports in the new workflow. Never overwrite a definition an active run depends on.
+
+For the optional [chat skill](../skills/ensemble/SKILL.md), install the `ensemble` folder under the skills directory of your chosen agent, for example `~/.codex/skills/ensemble/SKILL.md` for Codex. Start a fresh T3 chat in a clean registered Git project and select **/skill:ensemble**. A one-off request leaves project enrollment unchanged. You can also [start from the CLI](../README.md#try-it-on-a-disposable-project).
+
 ## Choosing a split
 
 - `strategy: "auto"` lets the planner choose. `"solo"` keeps one writer.
@@ -14,21 +47,39 @@ The default paths assume the standard T3 profile. For a custom profile, use the 
 
 The plan review is on by default. Ask for a revision in the review prompt and check the replacement before proceeding. `confirmPlan: false` permits unattended implementation. Start with review enabled.
 
+## Capabilities and local tools
+
+Before approval, review what each assignment and the final check need. The workflow combines declared capabilities with hints from the goal and checks. It lists candidate execution paths, alternatives, estimated memory reservations and missing capabilities. It checks the actual route again at dispatch. A tool on the host still needs permission in the agent session. If access is missing, unrelated work can continue. A change to the approved evidence requires a decision.
+
+The [inventory](../lib/capabilities.mjs) distinguishes native model access from host tools and local inference. A local code model behind OpenCode and a local tool an agent can call are separate paths. For example, automated transcription can provide words. Speaker matching, signal measurements, direct audio interpretation and human listening each require their own evidence.
+
+The optional local inventory reads `$T3CODE_HOME/agent-ensemble/MODELS.md` (default `~/.t3/agent-ensemble/MODELS.md`). Put one model directory name in the first column of each Markdown table row. It checks working copies under `~/Local Models` on the internal device. A listing alone cannot enable inference. No model is downloaded or served by setup.
+
+The [offline speech probe](../lib/probe-local.mjs) is specific to a pinned Parakeet model, oMLX installation and public whisper.cpp speech fixture on macOS. Review those prerequisites in the inventory before running `node lib/probe-local.mjs` from the repository. An exact match demonstrates English transcription of that fixture. Adding `--record` permits on-demand renewal of that same check after 24 hours. Removing the private `parakeet-probe.json` grant under the profile’s `agent-ensemble` directory revokes renewal. The scheduler accounts for local memory reservations, but other applications can still change memory pressure.
+
+Additional operator-tested routes use an optional private `agent-ensemble/capabilities.json` under the T3 profile. Use an owner-only file and check the [synthetic examples](../tests/capabilities.mjs) for the target, proof, expiry and fingerprint requirements. Treat unverified paths as unavailable. Never commit actual receipts.
+
 ## Capacity and recovery
 
 Review the route table near the top of [the workflow](../agent-ensemble.ts). Provider instance IDs and model names must match the host. OpenCode's example target needs an existing LM Studio setup. No model or account is provisioned by this project.
 
 Put the complete [starter policy](../examples/concurrency.json) at `~/.t3/team-pilot/concurrency.json`. Omitted keys inherit the [built-in defaults](../concurrency.json). Provider ceilings are scheduling choices, not measured account entitlements. Zero disables a provider. Adaptive scheduling adjusts effective capacity within those ceilings. The shared ceiling covers Agent Ensemble runs on this T3 server. Other tools can still use the same subscriptions.
 
-Capacity, quota and service failures have different effects. A busy primary can send eligible work to another provider. Explicit exhaustion can place the account on cooldown. A replacement receives the accepted prerequisites and repeats the unfinished assignment in a fresh worktree. An authentication failure can stop the run. Bounded retries and dispatch limits cannot guarantee a dollar cap.
+Capacity, quota and service failures have different effects. A busy primary can send eligible work to another provider. Explicit exhaustion can place the account on cooldown. A replacement receives accepted prerequisites and the unfinished scope. A saved commit can be checked without rewriting it. An uncertain worktree stays isolated. An authentication failure can stop the run. Bounded retries and dispatch limits cannot guarantee a dollar cap.
 
 For a first trial, turn off competing implementations with `competition: "off"`. With the default `"auto"`, one difficult assignment may get competing implementations, a judge and additional review. Each takes time and can consume credits. See `budgetDefaults` for dispatch, specialist, checkpoint and time settings.
+
+The default recovery policy permits two report corrections, one transient continuation, up to two productive extensions and two fresh attempts per affected stage. Assignment repairs and final repairs each default to two. A stalled turn can trigger a different strategy, including a read-only diagnostic task, a more narrowly scoped repair or a different qualified worker. T3 sets the deadline of a live turn at launch. An extension uses another metered turn.
+
+A standalone run can have up to two linked successors when an approved recovery record exists. The supervisor rechecks the original plan, checkout, commit ancestry, eligibility and remaining resources. An unattended request needs explicit `recovery.allowSuccessor` authorization to continue without another review. A refusal, hold, cancellation or exhausted limit cannot authorize a restart. Batch and tracker children use in-place recovery. Never resubmit a stopped run’s goal as a substitute for a validated successor.
+
+From an active chat, follow a run with `node "$HOME/.t3/agent-ensemble/pilot-activation.mjs" watch RUN_ID`. Repeat with the returned cursor as the last argument for a short wait. The output includes a link when T3 exposes the environment ID. If a command needs permission, check the identified agent step. Plan approval does not grant command permission. If a link opens the general Workflows view, select the matching run. T3 controls panel placement and cannot silently append status messages to an idle chat through this workflow.
 
 ## Verification
 
 Commit the [checker manifest](../examples/series/agent-ensemble.json) as `.t3/agent-ensemble.json` and its script in the target repository before starting. Use trusted, self-contained Node ESM scripts. Each receives a directory of the named candidate files as its first argument. Exit 0 means pass. Reserve exit 1 for failed assertions and use 2 or higher for setup failures. The script and manifest are read from the starting commit. Restricted Node permissions reduce exposure but cannot make arbitrary code safe.
 
-Without a manifest, the workflow asks a new reviewer for evidence on the combined commit. This is weaker evidence than a measured exit code. A reproducible failure can trigger one repair. Missing or stale evidence, an unsafe repair scope or a second failed verification can stop delivery. Inspect the final independent verdict, branch and commit.
+Without a manifest, the workflow asks a new reviewer for evidence on the combined commit. This is weaker evidence than a measured exit code. For several acceptance lines, each independent reviewer must map passing checks to the criteria they cover. A reproducible failure can trigger a bounded repair and a fresh check of the integrated commit. Missing or stale evidence, an unsafe scope or exhausted recovery prevents acceptance. Inspect the final independent verdict, branch and commit.
 
 ## Memory and logs
 
@@ -42,12 +93,12 @@ Set `memory: false` to skip memory reads, recording and snapshot refresh for one
 
 ## Optional controls
 
-The default install starts no background work and makes no changes to ordinary chats.
+The recovery monitor runs once a minute while T3 is running. Idle sweeps use no model turns. The following workflows require a separate start.
 
 - `agent-ensemble-batch` starts independent requests in separate repositories.
 - `agent-ensemble-queue` polls a trusted issue source and can start work. Review label permissions before enabling it.
 - `agent-ensemble-supervise` follows a named pull request and can prepare a local follow-up. GitHub line review queries require an authenticated GitHub CLI. There is no automatic push or merge.
 
-To opt a project into coding requests from ordinary chats, copy `pilot-activation.mjs` to `~/.t3/agent-ensemble/`. In the clean main checkout run `node "$HOME/.t3/agent-ensemble/pilot-activation.mjs" enable`, inspect the change to `AGENTS.md` and commit it. The helper also sets a local checkout-specific Git setting. Use `status` to inspect or `disable` to remove enrollment and review the resulting diff.
+To enroll a project for coding requests from ordinary chats, use the launcher and activity helper installed above. In the clean main checkout run `node "$HOME/.t3/agent-ensemble/pilot-activation.mjs" enable`, inspect the change to `AGENTS.md` and commit it. The helper also sets a local checkout-specific Git setting. Use `status` to inspect or `disable` to remove enrollment and review the resulting diff.
 
 To uninstall, first let active runs finish and disable any project enrollments. Remove only the workflow and helper files you installed. Keep the T3 database and any pre-existing profile settings intact.

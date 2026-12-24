@@ -562,7 +562,7 @@ test("v12 / OKF snapshot requires an ancestor and current file, preserves proven
   const note = names.find((n) => n.endsWith("-1.md"));
   assert.ok(index.includes("(" + verification + ")") && index.includes("(" + note + ")"));
   assert.match(read(verification), /status: stable/);
-  assert.match(read(verification), /by: agent-ensemble\/14/);
+  assert.match(read(verification), /by: agent-ensemble\/17/);
   assert.match(read(verification), /x-agent-ensemble-confidence: "recorded"/);
   assert.match(read(note), /x-agent-ensemble-confidence: "proposed"/);
   assert.ok(!read(verification).includes(marker));
@@ -690,4 +690,64 @@ test("Agent Ensemble and historical runs share one journal without counting dril
   assert.deepEqual(report(file).map((r) => r.run).sort(), ["current", "run1"]);
   assert.deepEqual(report(file, { drills: true }).map((r) => r.run).sort(), ["current", "run1", "sample", "test"]);
   assert.equal(overview(report(file)).coordination[0].source, "manual");
+});
+
+test("v15 / separate requests, dispatches, accepted work and recovery without emitting private reports", () => {
+  const steps = [
+    audit("limits", { memory:true }),
+    audit("accepted.worker-0", { kind:"commit", commit:marker }),
+    audit("accepted.worker-1-checkpoint-0", { kind:"checkpoint", summary:marker }),
+    audit("recovery.a", { kind:"format", fields:[marker] }),
+    audit("recovery.b", { kind:"format" }),
+    audit("recovery.c", { kind:"transport" }),
+    audit("recovery.d", { kind:"timeout" }),
+    audit("corrected.a", { text:marker }),
+    audit("dispatch.a", { ...dispatch, trigger:"correction" }),
+    audit("recovered.c", { status:"returned" }),
+    audit("recovered.d", { status:"exhausted" }),
+    audit("exhausted.b", { detail:marker }),
+  ];
+  const r = summarize({ ...run, version:15 }, steps, []);
+  const old = summarize({ ...run, version:14 }, [steps[0]], []);
+  assert.deepEqual(r.ensemble.recovery, {correctionRequests:2, timeoutRequests:1, transportRequests:1, dispatched:1,
+    correctedReports:1, resumedTurns:1, exhaustedCorrections:1, exhaustedTurns:1, acceptedCheckpoints:1, acceptedCommits:1});
+  assert.equal(r.counts.corrections, 0);
+  assert.equal(old.ensemble.recovery, undefined);
+  assert.deepEqual(overview([r, old]).ensemble.recovery, { measuredRuns:1, ...r.ensemble.recovery });
+  assert.doesNotMatch(JSON.stringify(r), new RegExp(marker));
+});
+
+test("v16 / report separates rejected alternatives, verified repairs and inherited evidence",()=>{
+  const prior = summarize({...run,version:15},[audit("limits",{})],[]);
+  const current = summarize({...run,version:16},[
+    audit("limits",{}), audit("repair.first",{repeated:true,replan:true,replacement:true,finding:marker}),
+    audit("resolved.second",{evidence:marker}), audit("disqualified.0",{}), audit("inherited.worker-4",{}),
+    audit("linked.parent",{parent:marker}), audit("delivery.final",{criteria:4}),audit("finalRepair.0",{}),
+  ],[]);
+  const r=current.ensemble.recovery;
+  for(const key of ["repairAttempts","verifiedRepairs","disqualifiedCandidates","repeatedFailures",
+    "scopedReplans","replacements","inheritedCommits","linkedRecoveries","finalRepairs"]) assert.equal(r[key],1);
+  assert.equal(overview([prior,current]).ensemble.recovery.verifiedCriteria,4);
+  assert.doesNotMatch(JSON.stringify(current),new RegExp(marker));
+});
+
+test("v17 / permission waits, productive work and capability changes stay separate in mixed-version reports", () => {
+  const prior = summarize({ ...run, version: 16 }, [audit("limits", {})], []);
+  const current = summarize({ ...run, version: 17 }, [
+    audit("limits", {}), audit("diagnosis.a", { cause: "approval-expired", command: marker }),
+    audit("diagnosis.b", { cause: "timeout", strategy: "extend" }),
+    audit("preflight.draft", { missing: 1 }), audit("preflight.review", { missing: 0 }),
+    audit("rerouted.a", { cause: "capability", evidence: marker }),
+    audit("rerouted.b", { cause: "timeout" }), audit("subdivision.b", { advisor: true }),
+    audit("advisory.a", { status: "fallback" }), audit("pending.outage", { remaining: 8 }),
+  ], []);
+  const recovery = current.ensemble.recovery;
+  assert.equal(prior.ensemble.recovery.diagnoses, undefined);
+  assert.equal(recovery.diagnoses, 2);
+  assert.equal(recovery.freshAttempts, 2);
+  for (const key of ["expiredPermissions", "productiveExtensions", "capabilityGaps", "capabilityHandoffs",
+    "subdivisions", "advisoryFallbacks", "recoveryPending"]) assert.equal(recovery[key], 1, key);
+  const aggregate = overview([prior, current]);
+  assert.equal(aggregate.ensemble.recovery.capabilityHandoffs, 1);
+  assert.doesNotMatch(JSON.stringify([current, aggregate]), new RegExp(marker));
 });

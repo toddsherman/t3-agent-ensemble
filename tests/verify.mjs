@@ -484,7 +484,7 @@ console.log("corrected")`,
       git("read-tree", base);
     }
   }
-  const payload = { oversight: "off", project, goal: "Test automatic targeted repairs", confirmPlan: false };
+  const payload = { ...(["bad-fix","regression"].includes(mode) ? { recovery:{finalRepairs:1} } : {}), oversight: "off", project, goal: "Test automatic targeted repairs", confirmPlan: false };
   const claimedPass = head => ({ output: { status: "ready", summary: "Passed", commit: head, checks: [
     { commit: head, result: "passed", command: "touch should-never-run", evidence: "claimed" },
   ] } });
@@ -635,7 +635,7 @@ const edits = [
   ["protect a pinned script after revision even with changed case", "protected", "reserved path"],
   ["reject an unavailable new primary before dispatch", "missing", "provider unavailable"],
   ["stop when the new plan is blocked", "blocked", "Decision needed"],
-  ["stop when the replacement goal is empty", "empty", "Missing revised goal"],
+  ["stop when the replacement goal is empty", "empty", "goal: missing revised goal"],
   ["leave an edit made during the first question alone", "dirty", "Checkout changed"],
   ["refuse a moved starting commit at the second question", "moved", "Checkout changed"],
   ["survive a credit switch in both planning turns", "switch"],
@@ -745,8 +745,15 @@ for (const [name, mode, stopReason] of edits) test("edit / " + name, async t => 
       // T3 can retry a failed provider turn itself. Count successful planning turns.
       assert.equal(seen().filter(s => s.startsWith("plan") && !failure.includes(s)).length, 1);
       const revisions = turns.filter(t => t.origin.step.startsWith("revise-plan"));
-      assert.equal(revisions.filter(t => !failure.includes(t.origin.step)).length, ["blank","dirty"].includes(mode) ? 0 : 1);
-      for (const turn of revisions) {
+      const corrections = revisions.filter(t => t.origin.step.startsWith("revise-plan-correct-"));
+      assert.equal(corrections.length, mode === "empty" ? 2 : 0);
+      for (const correction of corrections) {
+        assert.equal(correction.thread, revisions[0].thread);
+        assert.match(correction.prompt, /goal: missing revised goal/);
+      }
+      const proposals = revisions.filter(t => !corrections.includes(t));
+      assert.equal(proposals.filter(t => !failure.includes(t.origin.step)).length, ["blank","dirty"].includes(mode) ? 0 : 1);
+      for (const turn of proposals) {
         for (const field of [base, payload.goal, note]) assert.ok(turn.prompt.includes(field));
         const proposal = turn.prompt.match(/^Previous proposal: (.+)$/m);
         assert.ok(proposal);
@@ -902,7 +909,14 @@ for (const [name, mode, expected, failure] of routingCases) test("routing / " + 
         assert.ok(end.detail.includes(failure), end.detail);
         if (!["login","scope"].includes(mode)) assert.equal(experts.length, 0);
         assert.ok(!turns.some(t => t.origin.step.startsWith("integrate")));
-        if (!payload.confirmPlan) assert.equal(turns.length, 1);
+        if (!payload.confirmPlan) {
+          assert.deepEqual(turns.map(t => t.origin.step), mode === "blank"
+            ? ["plan", "plan-correct-1", "plan-correct-2"] : ["plan"]);
+          for (const t of turns.slice(1)) {
+            assert.equal(t.thread, "thread-" + turns[0].key);
+            assert.match(t.prompt, /jobs.0.assessment.reason: missing difficulty rationale/);
+          }
+        }
         return [];
       }
       const { result } = end;

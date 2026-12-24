@@ -1,0 +1,5 @@
+{
+  "total": 2,
+  "adaptive": true,
+  "providers": { "codex": 2, "claudeAgent": 2, "antigravity": 0, "cursor": 0, "opencode": 0 }
+}

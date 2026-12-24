@@ -1,0 +1,27 @@
+# Runtime storage and personal configuration
+.t3/
+.env
+.env.*
+*.sqlite*
+*.db
+*.db-*
+*.log
+*.ndjson
+*.jsonl
+*.key
+*.pem
+*.p12
+*.mobileprovision
+*.bak
+*.local.*
+node_modules/
+coverage/
+.DS_Store
+# Keep private exports and evaluation histories out of this code snapshot.
+audit/
+knowledge/
+private/
+snapshots/
+*.patch
+benchmark/**/*.json
+field/*.json

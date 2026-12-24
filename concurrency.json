@@ -1,0 +1,11 @@
+{
+  "total": 18,
+  "adaptive": true,
+  "providers": {
+    "codex": 6,
+    "claudeAgent": 6,
+    "antigravity": 6,
+    "cursor": 6,
+    "opencode": 4
+  }
+}

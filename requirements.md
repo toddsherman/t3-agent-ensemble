@@ -9,3 +9,4 @@
 - **R7** Support recurring issue intake, PR supervision and project-specific chat enrollment.
 - **R8** Share relevant project knowledge with provenance and freshness checks. Generate a private Open Knowledge Format snapshot by default when memory is enabled.
 - **R9** Keep secrets out of the repository and project article. Present T3 Agent Ensemble v0.1 as a work in progress.
+- **R10** License T3 Agent Ensemble, including the v0.1 preview, under the [MIT License](LICENSE).

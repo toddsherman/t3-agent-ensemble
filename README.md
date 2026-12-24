@@ -65,3 +65,7 @@ See [operation, privacy and limits](docs/operation.md) for optional enrollment, 
 Run `node tests/audit.mjs` for an offline check. Run `./tests/run.sh` for the full suite. It downloads a pinned T3 checkout and npm dependencies into a temporary folder and uses simulated agents with real Git and SQLite. No provider login is required for the suite.
 
 This preview includes code, documentation and synthetic tests. Private journals, saved prompts, personal project data and generated memory are excluded. Please use synthetic examples when reporting a problem.
+
+## License
+
+T3 Agent Ensemble, including the v0.1 preview, is available under the [MIT License](LICENSE). Copyright (c) 2026 Todd Sherman.

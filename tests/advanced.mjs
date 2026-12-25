@@ -282,7 +282,7 @@ function tracker(t, state) {
     .replaceAll("T3.pullRequests.", "tracker.pullRequests.")
     .replace("() => reviewThreads(url, head)", "async()=>host().comments??[]");
   mkdirSync(join(dir, "lib"));
-  for (const name of ["okf","activity","capabilities"]) copyFileSync(new URL("../lib/"+name+".mjs", import.meta.url), join(dir, "lib", name+".mjs"));
+  for (const name of ["okf","activity","capabilities","delivery","batches","coordination","packets","continuity"]) copyFileSync(new URL("../lib/"+name+".mjs", import.meta.url), join(dir, "lib", name+".mjs"));
   writeFileSync(name, prefix + adapted);
   return { save, name };
 }

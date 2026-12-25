@@ -343,6 +343,32 @@ function ensembleMetrics(steps, timeline, version) {
     // These count semantic requests, dispatched agent steps and their results
     // separately. Native schema-correction turns remain in counts.corrections.
     ...(version >= 15 ? { recovery: {
+      ...(version >= 21 && get("linked.parent")?.format===1 ? {handoff:{
+        from:get("linked.parent").writer,to:version,format:1,consumed:get("linked.parent").consumed
+      }}:{}),
+      ...(version >= 20 ? {
+        capabilityBlocksAtDispatch:group("preflight").filter(x=>x.unresolved===true).length,
+        unresolvedCapabilities:group("unfinished").at(-1)?.states?.filter(r=>r.cause==="capability"&&r.state!=="accepted").length??0,
+        scopeDecisions:group("scope").length,
+        referencedMessages:group("packet").length,
+        prerequisiteDeliveries:group("prerequisites").length,
+        diagnosedFailures:group("diagnosis").length,
+      } : {}),
+      ...(version >= 19 ? {
+        permissionReissues:group("diagnosis").filter(x=>x.strategy==="reissue").length,
+        permissionResumptions:group("diagnosis").filter(x=>x.cause==="permission-approved" && x.strategy==="continue").length,
+        phaseCorrections:group("phase-corrected").length,
+        blockedCorrectionsReviewed:group("resolved").filter(x=>x.incomplete===true).length,
+      } : {}),
+      ...(version >= 18 ? {
+        resourceWaits:group("queue").filter(x=>x.pressure).length,
+        measuredPools:group("resources").filter(x=>x.measured).length,
+        peakMLXBytes:Math.max(0,...group("resources").map(x=>x.measured?.peakMLXBytes??0))||null,
+        isolationClearances:group("resolved").filter(x=>x.isolated).length,
+        reviewedBatches:group("items").length,
+        ownershipClarifications:get("execution.contract")?.clarified??0,
+        assessment:get("unfinished")?.states?.map(({stage,state,cause})=>({stage,state,cause}))??[],
+      } : {}),
       ...(version >= 17 ? {
         diagnoses:group("diagnosis").length,
         expiredPermissions:group("diagnosis").filter(x=>x.cause==="approval-expired").length,

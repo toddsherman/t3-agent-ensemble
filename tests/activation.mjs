@@ -327,3 +327,130 @@ test("v17 / receipt redacts diagnoses and follows successive linked recoveries w
   save(grandchild,{run:finished,steps});
   assert.equal(get(grandchild).verified,false);
 });
+
+test("v18 / mixed assessment is redacted, and a confirmed successor remains active",t=>{
+  const {call,cwd}=setup(t);
+  const parent="a".repeat(32),child="b".repeat(32);
+  const save=(id,body)=>writeFileSync(join(cwd,".git",id),JSON.stringify(body));
+  const row=(name,result)=>({status:"completed",name:"audit."+name,result});
+  const root={runId:parent,workflow:"agent-ensemble",version:18,status:"stopped",
+    endedAt:new Date().toISOString(),detail:"Ensemble recovery pending: actionable interruption"};
+  save(parent,{run:root,steps:[row("pending.resource",{}),row("unfinished",{states:[{state:"protected",reason:"secret"},{state:"queued"},{state:"dependent"}]})]});
+  save("list",[]);
+  const waiting=JSON.parse(call("watch",parent).out);
+  assert.equal(waiting.assessment.protected,1);assert.equal(waiting.assessment.queued,1);
+  assert.equal(waiting.action,"follow");assert.doesNotMatch(JSON.stringify(waiting),/secret/);
+  const current={...root,runId:child,status:"running",detail:null};
+  save("list",[current]);save(child,{run:current,steps:[row("linked.parent",{parent}),row("resolved.a",{isolated:true}),
+    row("items.a",{stage:"worker-1",count:250}),row("items.b",{stage:"worker-1",count:300})]});
+  const data=JSON.parse(call("watch",parent).out);
+  assert.equal(data.reviewedItems,300);assert.equal(data.isolatedRepairs,1);assert.equal(data.predecessor,parent);assert.equal(data.predecessorAssessment.protected,1);
+});
+test("v18 / a verified label cannot substitute for nonblank independent evidence",t=>{
+  const {call,cwd}=setup(t),runId="e".repeat(32),commit="a".repeat(40);
+  const check={command:"exercise",result:"passed",criteria:[1],evidence:""};
+  const view={run:{runId,version:18,workflow:"agent-ensemble",status:"completed",result:{candidate:{commit},
+    verification:{reports:[{status:"passed",commit,checks:[check]}],criteria:["Boundary holds"],covered:[{criterion:"Boundary holds",commands:["exercise"]}]}}},
+    steps:[{status:"completed",name:"audit.delivery.final",result:{commit,verified:true,checks:1,criteria:1}}]};
+  for(const evidence of ["","   ","1 passed"]){
+    check.evidence=evidence;writeFileSync(join(cwd,".git",runId),JSON.stringify(view));
+    assert.equal(JSON.parse(call("watch",runId).out).verified,!!evidence.trim());
+  }
+});
+
+test("v19 / concurrent permission cards include impact, count, a stable link and a fresh revision on replacement",async t=>{
+  const {fixture}=await import("./activity-fixture.mjs");
+  const {call,cwd}=setup(t),root=join(cwd,".git"),home=join(root,"profile"),runId="b".repeat(32);
+  const steps=["worker-0-check-base","worker-1-check-base-permission-1","worker-2"].map(name=>({name,kind:"agent",status:"running"}));
+  writeFileSync(join(root,"view"),JSON.stringify({run:{runId,workflow:"agent-ensemble",version:19,status:"running"},steps}));
+  const get=()=>JSON.parse(call("watch",runId).out);
+  for(const {name:stage} of steps.slice(0,2))fixture({runId,stage,home,state:"pending"});
+  const both=get();
+  assert.equal(both.pendingRequests,2);assert.equal(both.otherActiveSteps,1);
+  assert.equal(both.link,"/workflows?env=fixture-env&run="+runId);
+  assert.deepEqual(both.requestSteps,steps.slice(0,2).map(s=>s.name));
+  assert.match(both.waitingImpact,/timeout/);assert.match(both.decision,/decline/);
+  assert.equal(get().cursor,both.cursor);
+  fixture({runId,stage:steps[0].name,home,state:"pending"});
+  assert.notEqual(get().cursor,both.cursor);
+  assert.doesNotMatch(JSON.stringify(both),/secret|private|turnId|threadId/);
+});
+
+test("v19 / approval links retain generated batch, challenge, integration and repair stage names",async t=>{
+  const {fixture}=await import("./activity-fixture.mjs");
+  const {call,cwd}=setup(t),root=join(cwd,".git"),home=join(root,"profile"),runId="d".repeat(32);
+  const names=["worker-0-items-resume","worker-0-items-repaired-check-diff","challenge-1","recheck-integration",
+    "verify-repair","verify-repair-2","repair-job-3-2","repair-integration","repair-component-1"];
+  const steps=[...names,"worker-1-private-secret"].map(name=>({name,kind:"agent",status:"running"}));
+  writeFileSync(join(root,"view"),JSON.stringify({run:{runId,workflow:"agent-ensemble",version:19,status:"running"},steps}));
+  for(const {name:stage} of steps)fixture({runId,stage,home,state:"pending"});
+  const view=JSON.parse(call("watch",runId).out);
+  assert.deepEqual(view.requestSteps,names);assert.equal(view.pendingRequests,steps.length);
+  assert.doesNotMatch(JSON.stringify(view),/secret/);
+});
+
+test("v19 / a stopped request cannot present stale permission as a live approval",t=>{
+  const {call,cwd}=setup(t),root=join(cwd,".git"),runId="c".repeat(32);
+  for(const [detail,reason] of [
+    ["The command permission expired in worker-0-check-base","expired permission, no active decision"],
+    ["Permission recovery allowance exhausted for worker-1","permission recovery limit"],
+    ["T3 permission denied for worker-2","operation declined or cancelled"],
+    ["No confirmed termination or settled permission for worker-3","permission delivery unresolved"]]){
+    writeFileSync(join(root,"view"),JSON.stringify({run:{runId,workflow:"agent-ensemble",version:19,status:"stopped",detail},steps:[]}));
+    const view=JSON.parse(call("watch",runId).out);
+    assert.equal(view.action,"ended");assert.equal(view.reason,reason);assert.equal(view.request,undefined);
+  }
+});
+
+test("v20 / repeated Git requests have exact agent links, stable revision, limited wording and delivered receipt",async t=>{
+  const {fixture,decide}=await import("./activity-fixture.mjs");
+  const {DatabaseSync}=await import("node:sqlite");
+  const {call,cwd}=setup(t),root=join(cwd,".git"),home=join(root,"profile"),runId="f".repeat(32);
+  const steps=["worker-0-check-base","worker-1-refer-0-source-check-diff"].map((name,i)=>({name,kind:"agent",status:"running",threadId:"workflow:"+(i?"a":"b").repeat(64)}));
+  writeFileSync(join(root,"view"),JSON.stringify({run:{runId,workflow:"agent-ensemble",version:20,status:"running"},steps}));
+  const get=()=>JSON.parse(call("watch",runId).out);
+  const reqs=steps.map(({name:stage,threadId},i)=>{
+    const r=fixture({runId,stage,threadId,home,state:"pending"});
+    const db=new DatabaseSync(r.path);
+    db.prepare("UPDATE orchestration_v2_projection_runtime_requests SET payload_json=? WHERE thread_id=?").run(JSON.stringify({id:r.providerTurnId,responseCapability:{type:"live"}}),r.threadId);
+    const prompt=i?"git ls-tree HEAD && other":"git ls-tree HEAD";
+    db.prepare("INSERT INTO orchestration_v2_projection_turn_items VALUES (?,?,?,2,'approval_request','pending',?,?)").run(r.threadId,r.turnId,r.providerTurnId,new Date().toISOString(),JSON.stringify({requestId:r.providerTurnId,prompt,options:[{decision:"accept",label:"Allow once"},{decision:"decline",label:"Deny"}]}));
+    db.close();return r;
+  });
+  const a=get();assert.equal(a.permissionEvents.length,2);assert.equal(a.cursor,get().cursor);
+  for(const [i,r] of reqs.entries()){
+    const row=a.permissionEvents.find(x=>x.stage===steps[i].name);
+    assert.equal(row.threadLink,"t3-thread://v2/fixture-env/"+r.threadId);assert.equal(row.allow,"Allow once");
+    assert.equal(row.description,i?"review the requested command operation":"list Git files");
+  }
+  decide(reqs[0]);const b=get();
+  assert.equal(b.permissionEvents.filter(x=>x.delivered===true).length,1);
+  assert.equal(b.permissionEvents.find(x=>x.state==="pending").revision,a.permissionEvents.find(x=>x.stage===steps[1].name).revision);
+  assert.doesNotMatch(JSON.stringify(b),/ls-tree|&&|secret/);
+});
+
+test("v21 / follow a newer compatible release only with an authenticated link audit",t=>{
+  const {call,cwd}=setup(t);
+  const root="a".repeat(32), child="b".repeat(32);
+  const save=(name,data)=>writeFileSync(join(cwd,".git",name),JSON.stringify(data));
+  const run={workflow:"agent-ensemble",version:20,runId:root,status:"stopped",
+    detail:"Ensemble recovery pending: actionable interruption",endedAt:new Date().toISOString()};
+  const next={...run,runId:child,version:21,status:"running"};
+  save(root,{run,steps:[{name:"audit.pending.timeout",status:"completed"}]});
+  save("list",[next]);
+  const follow=(values)=>{
+    save(child,{run:next,steps:[{name:"audit.linked.parent",status:"completed",
+      result:{parent:root,format:1,writer:20,target:21,...values}}]});
+    const result=call("watch",root);
+    assert.equal(result.status,0,result.error);
+    return JSON.parse(result.out);
+  };
+  for(const bad of [{format:2},{parent:child},{writer:19},{target:22}])
+    assert.equal(follow(bad).runId,root);
+  const linked=follow({});
+  assert.equal(linked.runId,child);
+  assert.equal(linked.predecessor,root);
+  assert.deepEqual(linked.handoff,{from:20,to:21});
+  save("list",[next,next]);
+  assert.equal(follow({}).action,"attention");
+});

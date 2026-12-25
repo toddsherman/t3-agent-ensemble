@@ -1,3 +1,8 @@
+---
+type: guide
+title: Operating Agent Ensemble
+description: Installation, safe recovery and verification for the public preview.
+---
 # Operating the preview
 
 ## Trust and scope
@@ -10,32 +15,32 @@ The default paths assume the standard T3 profile. For a custom profile, use the 
 
 Use a clean checkout of `main`. Enable **Settings → Labs → Workflows** in T3. Review the model and provider IDs at the top of [agent-ensemble.ts](../agent-ensemble.ts) and adjust them to match the accounts you want to use. The [starter policy](../examples/concurrency.json) enables Codex and Claude Agent only, with a shared ceiling of two. Set unwanted providers to zero. An enabled provider may receive files and project context.
 
-From the repository root, use these commands for a **fresh default profile**. They refuse an existing installation or policy. The older `team-pilot` directory name keeps scheduler settings compatible.
+From the repository root, use these commands for a **fresh default profile**. They refuse an existing definition, helper directory or policy. Keep the older `team-pilot` directory name for the scheduler settings.
 
 ```sh
-(
+/bin/sh <<'INSTALL_ENSEMBLE'
   set -eu
   umask 077
   root="$HOME/.t3"
-  for file in workflows/agent-ensemble.ts workflows/agent-ensemble-v17.ts \
-    workflows/lib/okf.mjs workflows/lib/activity.mjs workflows/lib/capabilities.mjs \
-    team-pilot/concurrency.json agent-ensemble/pilot-activation.mjs agent-ensemble/lib/activity.mjs
+  for file in "$root"/workflows/agent-ensemble*.ts "$root"/workflows/ensemble-21 \
+    "$root"/team-pilot/concurrency.json "$root"/agent-ensemble
   do
-    if test -e "$root/$file" || test -L "$root/$file"; then
-      echo "Review the existing installation at $root/$file" >&2
+    if test -e "$file" || test -L "$file"; then
+      echo "Review the existing installation at $file" >&2
       exit 1
     fi
   done
-  mkdir -p "$root/workflows/lib" "$root/team-pilot" "$root/agent-ensemble/lib"
+  mkdir -p "$root/workflows/ensemble-21" "$root/team-pilot" "$root/agent-ensemble/lib"
   cp examples/concurrency.json "$root/team-pilot/concurrency.json"
-  cp lib/okf.mjs lib/activity.mjs lib/capabilities.mjs "$root/workflows/lib/"
-  cp lib/activity.mjs "$root/agent-ensemble/lib/"
-  cp pilot-activation.mjs "$root/agent-ensemble/"
-  cp agent-ensemble.ts "$root/workflows/agent-ensemble-v17.ts"
-)
+  cp lib/*.mjs "$root/workflows/ensemble-21/"
+  cp lib/activity.mjs lib/continuity.mjs "$root/agent-ensemble/lib/"
+  cp lib/batches.mjs lib/local-pool.mjs lib/capabilities.mjs pilot-activation.mjs "$root/agent-ensemble/"
+  sed 's|"\./lib/|"./ensemble-21/|g' agent-ensemble.ts >"$root/workflows/.ensemble-21.tmp"
+  mv "$root/workflows/.ensemble-21.tmp" "$root/workflows/agent-ensemble-v21.ts"
+INSTALL_ENSEMBLE
 ```
 
-Verify that the T3 Workflows view lists `agent-ensemble` version 17. The scheduled monitor should skip an idle sweep without starting agents. For an upgrade, back up the existing definitions, helpers, policy and launcher. Keep earlier definitions and their imports intact for replay. Use distinct helper filenames and update the corresponding imports in the new workflow. Never overwrite a definition an active run depends on.
+Check for `agent-ensemble` version 21 and `agent-ensemble-watch` version 6 in T3. An idle sweep uses no agents. See [Continuing across upgrades](#continuing-across-upgrades) before updating an existing profile.
 
 For the optional [chat skill](../skills/ensemble/SKILL.md), install the `ensemble` folder under the skills directory of your chosen agent, for example `~/.codex/skills/ensemble/SKILL.md` for Codex. Start a fresh T3 chat in a clean registered Git project and select **/skill:ensemble**. A one-off request leaves project enrollment unchanged. You can also [start from the CLI](../README.md#try-it-on-a-disposable-project).
 
@@ -74,6 +79,25 @@ The default recovery policy permits two report corrections, one transient contin
 A standalone run can have up to two linked successors when an approved recovery record exists. The supervisor rechecks the original plan, checkout, commit ancestry, eligibility and remaining resources. An unattended request needs explicit `recovery.allowSuccessor` authorization to continue without another review. A refusal, hold, cancellation or exhausted limit cannot authorize a restart. Batch and tracker children use in-place recovery. Never resubmit a stopped run’s goal as a substitute for a validated successor.
 
 From an active chat, follow a run with `node "$HOME/.t3/agent-ensemble/pilot-activation.mjs" watch RUN_ID`. Repeat with the returned cursor as the last argument for a short wait. The output includes a link when T3 exposes the environment ID. If a command needs permission, check the identified agent step. Plan approval does not grant command permission. If a link opens the general Workflows view, select the matching run. T3 controls panel placement and cannot silently append status messages to an idle chat through this workflow.
+
+## Continuing across upgrades
+
+T3 keeps an active run on the code that started it. If an eligible standalone run stops with recovery pending, the minute supervisor can hand unfinished work to the newer release. No chat prompt is needed. A stopped workflow with no eligible recovery request stays stopped.
+
+- The reader understands pending v20 records under the original routing policy and the shared recovery format introduced in v21. Older formats require separate review. A future release must explicitly support the saved format.
+- The supervisor checks the original decision, plan, strategy, limits and receipts. The receiving run checks again, including Git ancestry, project identity and the current policy. Accepted work, verified partial results and final checks remain separate. A changed checkout can stop recovery before any worker runs.
+- One key per parent prevents duplicate children across rescans. The child inherits time and calls already spent. An approval covers only its original scope. T3 can still require an individual operation decision.
+- The launcher follows a version change only after T3 records the parent link and both release numbers. Keep the original run link until the new link is confirmed. A cancellation, explicit hold, denial, unknown record format or exhausted allowance cannot authorize continuation.
+
+For an upgrade, back up the definitions, imported modules, launcher and skills. Keep each original workflow file and its helper imports available for replay. Stage the new version with its own helper directory as above. Preserve your provider settings, replace the launcher together with its matching helpers and install the workflow file last. Check the new monitor after registration. For rollback, let new work and its recovery settle, then restore the backed-up helpers and remove only the new definitions. Preserve the journal.
+
+## Preparing assignments and checking permissions
+
+A plan can name a preparation step, a verified artifact or a specific clearance as a prerequisite. The coordinator checks for missing owners and circular dependencies. A missing original baseline cannot be recreated after processing. A corrective worker can test a defect on isolated fixtures while real-data verification waits for explicit access.
+
+The scheduler accounts for available memory and current local reservations. A tool on the host can complement a model when the requested method allows it. Native understanding, transcription, signal analysis, speaker matching and human review remain distinct. An authorized offline probe can renew its own evidence. Other tools need a current receipt.
+
+For a pending permission, follow the agent link alongside the workflow link. T3 controls which card and buttons are available. A delivered approval and a completed operation are separate events. Pinned source snapshots reduce requests for routine Git inspection. This workflow cannot grant blanket command permissions.
 
 ## Verification
 

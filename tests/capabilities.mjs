@@ -201,6 +201,8 @@ test("v17 / qualification / a tested ASR path can renew only the authorized offl
     runtimeFingerprint: shell.parakeetRuntime, fingerprint: "fixture-copy",
     checkedAt: at - 86400001, words: 22, peakMLXBytes: 2600000000, refresh: true,
   };
+  const soon=probeState(shell,{...grant,checkedAt:at-86400000+300000});
+  assert.ok(soon.refreshable&&soon.parakeetProbe);
   const expired = probeState(shell, grant);
   assert.equal(expired.refreshable, true);
   assert.equal(expired.parakeetProbe, null);
@@ -224,4 +226,27 @@ test("v17 / qualification / a tested ASR path can renew only the authorized offl
   }
   assert.equal(probeState(shell, grant, { ...fresh, grantHash: "foreign" }).parakeetProbe, null);
   assert.equal(probeState(shell, grant, { ...fresh, sha256: "failed" }).parakeetProbe, null);
+});
+
+test("v20 / operation-local inference can complement a verified Python host path, including denials",async t=>{
+  const {scan,configure,local}=await lab(t);configure([local]);
+  const snapshot=await scan(),model=snapshot.receipts[0];
+  assert.equal(model.via,"local");
+  const py={...primary,via:"tool",path:"python3",memoryMiB:0,capability:"speaker-matching",expiresAt:snapshot.at+600000};
+  snapshot.receipts.push(py);
+  const ids=["local-inference","transcription","speaker-matching"];
+  const r=assess(snapshot,primary,ids);
+  assert.ok(r.ok&&r.paths.includes("speaker-matching via tool/python3"));
+  assert.ok(!assess(snapshot,primary,["speaker-matching","local-inference"]).ok);
+  assert.ok(!assess(snapshot,primary,[...ids,"local:speaker-matching"]).ok);
+  snapshot.receipts.push({...model,capability:"local-inference"});
+  assert.ok(assess(snapshot,primary,["local-inference","speaker-matching"]).ok);
+  assert.ok(!assess(snapshot,primary,["local-inference","local:speaker-matching"]).ok);
+  assert.ok(requirements("Local speaker identification").includes("local:speaker-matching"));
+  snapshot.receipts.push({...model,capability:"speaker-matching"});
+  assert.ok(assess(snapshot,primary,["local:speaker-matching"]).ok);
+  snapshot.disabled=[{...primary,capability:"local:speaker-matching"}];
+  assert.ok(!assess(snapshot,primary,["local:speaker-matching"]).ok);
+  assert.ok(assess(snapshot,primary,ids).ok);
+  snapshot.at+=700000;assert.ok(!assess(snapshot,primary,ids).ok);
 });

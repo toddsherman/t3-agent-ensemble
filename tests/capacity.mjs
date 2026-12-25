@@ -1,5 +1,5 @@
 function workflowSource() {
-  return readFileSync(workflow, "utf8").replace(/"\.\/lib\/(activity|capabilities)\.mjs"/g, (_,name) =>
+  return readFileSync(workflow, "utf8").replace(/"\.\/lib\/(activity|capabilities|delivery|batches|coordination|packets|continuity)\.mjs"/g, (_,name) =>
     JSON.stringify(new URL("../lib/"+name+".mjs",import.meta.url).href));
 }
 // Use the pinned loader, workflow server and SQLite store. The test transport

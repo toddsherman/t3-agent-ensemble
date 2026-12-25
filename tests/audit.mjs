@@ -562,7 +562,7 @@ test("v12 / OKF snapshot requires an ancestor and current file, preserves proven
   const note = names.find((n) => n.endsWith("-1.md"));
   assert.ok(index.includes("(" + verification + ")") && index.includes("(" + note + ")"));
   assert.match(read(verification), /status: stable/);
-  assert.match(read(verification), /by: agent-ensemble\/17/);
+  assert.match(read(verification), /by: agent-ensemble\/21/);
   assert.match(read(verification), /x-agent-ensemble-confidence: "recorded"/);
   assert.match(read(note), /x-agent-ensemble-confidence: "proposed"/);
   assert.ok(!read(verification).includes(marker));

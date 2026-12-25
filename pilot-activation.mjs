@@ -5,7 +5,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { activity } from "./lib/activity.mjs";
+import { activity, decisionCards } from "./lib/activity.mjs";
+
+import { release, linkedReceipt } from "./lib/continuity.mjs";
 
 const marker = "<!-- agent-ensemble:begin -->";
 const priorBlock =
@@ -31,11 +33,14 @@ const v16Block = v15Block.replace(
   "Never restart a terminal run.",
   "Follow a linked, workflow-authorized successor via its returned run ID. Never duplicate work or bypass an approval, hold, cancellation or limit."
 );
-const block = v16Block.replace(
+const v17Block = v16Block.replace(
   "Pause for real approvals or blockers.",
   "For a plan decision, nested permission request or genuine blocker, send the workflow link and explain the decision needed. Never approve on the user's behalf. Follow independent work and automatic recovery without requesting a manual restart."
 );
-const knownBlocks = [block, v16Block, v15Block, priorBlock].flatMap((b) => [
+const v18Block = v17Block.replace("Follow independent work and automatic recovery without requesting a manual restart.",
+  "Track the approved objective through linked runs. Follow queued, resumed and independent work. Report material milestones once. Include what was preserved, why recovery is blocked and the recommended decision when human action is needed.");
+const block = v18Block + " For each new nested request include the workflow link, step, decision, waiting impact and whether other work is active. Expiration is not a decision. Keep following through bounded permission reconciliation.";
+const knownBlocks = [block, v18Block, v17Block, v16Block, v15Block, priorBlock].flatMap((b) => [
   b,
   b.replaceAll("Agent Ensemble", "Team Pilot").replaceAll("agent-ensemble", "team-pilot"),
 ]);
@@ -57,6 +62,10 @@ function link(runId) {
 }
 function blocker(detail) {
   if (/budget (reached|exhausted)|spending limit|deadline reached/i.test(detail)) return "execution limit";
+  if (/permission recovery allowance exhausted/i.test(detail)) return "permission recovery limit";
+  if (/permission expired/i.test(detail)) return "expired permission, no active decision";
+  if (/permission (denied|cancelled)/i.test(detail)) return "operation declined or cancelled";
+  if (/settled permission|permission (unresolved|unconfirmed|delivering)/i.test(detail)) return "permission delivery unresolved";
   if (/permission|approval|authoriz|denied|declined/i.test(detail)) return "permission or approval required";
   if (/capabilit|no verified (path|route)|no eligible execution/i.test(detail)) return "required capability unavailable";
   if (/timed out|timeout|stalled/i.test(detail)) return "assignment timed out";
@@ -64,6 +73,9 @@ function blocker(detail) {
   if (/recovery (limit|attempts exhausted)/i.test(detail)) return "recovery limit";
   if (/correction attempts exhausted/i.test(detail)) return "correction limit";
   if (/protected fields/i.test(detail)) return "changed protected fields";
+  if (/handoff|packet|payload|prompt|expanding quotes/i.test(detail)) return "assignment evidence delivery";
+  if (/prerequisite|baseline|seal|milestone/i.test(detail)) return "prerequisite evidence unavailable";
+  if (/scope|owner|referral/i.test(detail)) return "assignment boundary review";
   if (/invalid pre-commit checkpoint/i.test(detail)) return "checkpoint rejected";
   if (/checker stopped|unaddressed checker/i.test(detail)) return "checker intervention";
   if (/changed|moved|stale|dirty/i.test(detail)) return "project or source changed";
@@ -80,7 +92,11 @@ function recoveryProgress(steps, count) {
     "resource", "timeout", "transport", "submission", "outage", "stalled", "repeated", "productive",
     "resume", "extend", "continuation", "fresh", "reassign", "subdivide", "replan", "diagnose",
     "specialist", "handoff", "report", "fallback", "stop", "blocked", "preserve", "escalate",
-    "permission", "use-finding"]);
+    "permission", "use-finding", "permission-denied", "permission-cancelled", "permission-approved",
+    "permission-delivery-failed", "permission-unconfirmed", "permission-delivering", "permission-pending",
+    "scope-mismatch","oversized-prompt","missing-prerequisite","missing-handoff","empty-continuation",
+    "authorization-delivery","phase-conflict","security-restriction","resources-exhausted","split","diagnosis",
+    "reissue", "continue", "wait"]);
   const categories = (field) => [...new Set(diagnoses.map((s) => s.result?.[field]).filter((v) => known.has(v)))];
   return {
     diagnoses: diagnoses.length,
@@ -123,10 +139,14 @@ function receipt({ run, steps }, expected) {
   const pending =
     status === "stopped" &&
     ((run.version === 16 && run.detail === "Ensemble recovery pending: provider outage") ||
-      (run.version === 17 && run.detail === "Ensemble recovery pending: actionable interruption")) &&
+      (Number.isSafeInteger(run.version) && run.version>=17 && run.version<=release && run.detail === "Ensemble recovery pending: actionable interruption")) &&
     count("pending") > 0;
   const delivery = completed.find((s) => s.name === "audit.delivery.final")?.result;
   const approved = completed.find((s) => s.name === "audit.plan")?.result;
+  const assessment=completed.find(s=>s.name==="audit.unfinished")?.result;
+  const states=Array.isArray(assessment?.states)?assessment.states:[];
+  const items=new Map();
+  for(const s of completed)if(s.name.startsWith("audit.items.") && /^worker-\d+$/.test(s.result?.stage) && Number.isSafeInteger(s.result?.count))items.set(s.result.stage,s.result.count);
   const action = pending
     ? "follow"
     : ["stopped", "cancelled", "skipped", "completed"].includes(status)
@@ -148,12 +168,18 @@ function receipt({ run, steps }, expected) {
         delivery.commit === sha &&
         delivery.criteria > 0 &&
         report.checks?.length > 0 &&
-        report.checks.every((c) => c.result === "passed") &&
+        report.checks.every((c) => c.result === "passed" && (run.version<18 || (typeof c.command==="string" && !!c.command.trim() && typeof c.evidence==="string" && !!c.evidence.trim()))) &&
         run.result.verification.covered?.length === delivery.criteria &&
         run.result.verification.covered.every((c) => c.commands?.length > 0) &&
         (run.version < 17 || exactCoverage(run.result.verification, report, delivery))));
+  const env=link(runId)?.match(/env=([^&]+)/)?.[1];
+  const safeStage=(name)=>/^(?:worker-\d+|integrate|recheck-integration|verify-candidate|verify-repair|plan|revise-plan|investigate-\d+|challenge-\d+|prepare-[a-z0-9-]{1,68}|milestone-\d+-[a-z0-9-]{1,68}|repair-(?:integration|implementation|component|tests|accessibility|performance|documentation|migration|job-\d+))(?:-(?:\d+|fix|check|base|diff|permission|resume|repaired|validate|partial|option|replan|recover|continue|extend|diagnose|fresh|backup|correct|panel|judge|isolate|release|independent|items|final|adjust|compact|graph|expert|refer|source|owner|receipt|clearance|retry))*$/.test(name);
+  const cards=run.version>=20?decisionCards(runId,new Map(steps.filter(s=>s.kind==="agent"&&safeStage(s.name)).map(s=>[s.name,{
+    env,thread:s.threadId,local:!s.environmentId||s.environmentId===env,live:requests.some(v=>v.stage===s.name)
+  }]))):[];
   const data = {
     runId,
+    ...(cards.length?{permissionEvents:cards}:{}),
     link: link(runId),
     status,
     action,
@@ -163,10 +189,15 @@ function receipt({ run, steps }, expected) {
             ? approval.name
             : requests.length ? "agent-permission" : "review in T3",
           ...(requests.length ? {
-            pendingRequests: requests.length,
-            requestKinds: [...new Set(requests.map((v) => v.requestKind))].sort(),
-            requestSteps: requests.map((v) => v.stage).filter((stage) =>
-              /^(?:worker-\d+|integrate|verify-candidate|plan|revise-plan|investigate-\d+)(?:-(?:\d+|fix|check|base|diff|option|replan|recover|continue|extend|diagnose|fresh|backup|correct|panel|judge))*$/.test(stage)),
+            pendingRequests: requests.reduce((n,r)=>n+(r.requestCount||1),0),
+            ...(run.version>=19?{
+              requestRevision:createHash("sha256").update(JSON.stringify(requests.map(v=>v.requestKey).sort())).digest("hex").slice(0,16),
+              decision:"Review each pending operation in T3. Allow it only if it matches the approved scope, or decline it.",
+              waitingImpact:"Affected steps wait for permission. A timeout can require a fresh request.",
+              otherActiveSteps:Math.max(0,agents.length-requests.length),
+            }:{}),
+            requestKinds: [...new Set(requests.flatMap((v) => v.requestKinds??[v.requestKind]))].sort(),
+            requestSteps: requests.map((v) => v.stage).filter(safeStage),
           } : {}),
         }
       : {}),
@@ -207,6 +238,18 @@ function receipt({ run, steps }, expected) {
         }
       : {}),
     ...(run.version >= 17 ? recoveryProgress(completed, count) : {}),
+    ...(run.version>=19 ? {
+      settlingPermissions:running.filter(s=>s.name.startsWith("permission-wait-")).length,
+      permissionContinuations:count("recovered",v=>typeof v?.kind==="string"&&v.kind.startsWith("permission-")&&v.status==="returned"),
+      preservedPartials:completed.filter(s=>s.name.startsWith("save.partial.")).length,
+    }:{}),
+    ...(run.version>=18 ? {
+      queueWaits:running.filter(s=>s.name.startsWith("capacity-wait.")).length,
+      reviewedItems:[...items.values()].reduce((n,v)=>n+v,0),
+      isolatedRepairs:count("resolved",v=>v?.isolated===true),
+      clarifications:completed.find(s=>s.name==="audit.execution.contract")?.result?.clarified|0,
+      ...(states.length?{assessment:Object.fromEntries(["protected","queued","dependent","recoverable","exhausted","accepted"].map(k=>[k,states.filter(r=>r?.state===k).length]))}:{}),
+    }:{}),
     ...(status === "completed"
       ? { verified, ...(verified ? { commit: sha } : { reason: "independent verification incomplete" }) }
       : {}),
@@ -238,14 +281,15 @@ function watch(runId, cursor) {
         );
       const list = read(["list", "--tag", "from-" + runId, "--limit", "5"]);
       const children = list.filter(
-        (r) => r.workflow === "agent-ensemble" && r.version === snapshot.run.version && validRun.test(r.runId) && r.runId !== runId
+        (r) => r.workflow === "agent-ensemble" && validRun.test(r.runId) && r.runId !== runId
       );
       if (children.length === 1) {
         const child = read(["show", children[0].runId]);
-        const bound = child.run.version === snapshot.run.version && child.steps.some(
-          (s) => s.name === "audit.linked.parent" && s.status === "completed" && s.result?.parent === runId
+        const bound = child.run.version === children[0].version && child.steps.some(
+          (s) => s.name === "audit.linked.parent" && s.status === "completed" &&
+            linkedReceipt(snapshot.run,child.run,s.result)
         );
-        if (bound) data = { ...receipt(child, children[0].runId), predecessor: runId, predecessorLink: data.link };
+        if (bound) data = { ...receipt(child, children[0].runId), predecessor: runId, ...(child.run.version!==snapshot.run.version?{handoff:{from:snapshot.run.version,to:child.run.version}}:{}), predecessorLink: data.link, ...(data.assessment ? {predecessorAssessment:data.assessment}:{}) };
         else if (["cancelled", "skipped", "stopped"].includes(child.run.status))
           data = { ...data, action: "attention", reason: "successor could not resume safely" };
       }
@@ -255,7 +299,7 @@ function watch(runId, cursor) {
       )
         data = { ...data, action: "attention", reason: "check supervisor status" };
     }
-    if (data.action !== "follow" || data.cursor !== cursor || Date.now() >= until || attempt === 5)
+    if (!["follow","approval"].includes(data.action) || data.cursor !== cursor || Date.now() >= until || attempt === 5)
       return console.log(JSON.stringify(data));
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);
   }

@@ -6,8 +6,8 @@ import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { activity, assignmentTree } from "../lib/activity.mjs";
-import { fixture } from "./activity-fixture.mjs";
+import { activity, assignmentTree, settlePermission, permissionAction } from "../lib/activity.mjs";
+import { fixture, decide } from "./activity-fixture.mjs";
 
 const runId = "2".repeat(32);
 function mutate(path, update) {
@@ -19,7 +19,8 @@ test("v17 / two interrupted planning attempts spent their time awaiting permissi
   const {threadId, path} = fixture({runId,stage,state:"cancelled"});
   const next = stage + "-recover";
   const {providerTurnId} = fixture({runId,stage:next,threadId,state:"pending"});
-  const first = activity(runId,stage), second = activity(runId,next);
+  assert.equal(activity(runId,stage).permission,"cancelled","a cancelled request with no deadline evidence stays cancelled");
+  const first = activity(runId,stage,{timedOut:true}), second = activity(runId,next);
   assert.equal(first.state,"approval-expired");
   assert.ok(first.approvalWait && !first.denied && !first.pending && !first.progress && first.interrupted);
   assert.equal(second.state,"approval");
@@ -31,7 +32,7 @@ test("v17 / two interrupted planning attempts spent their time awaiting permissi
     db.prepare("UPDATE orchestration_v2_projection_provider_turns SET status='interrupted' WHERE provider_turn_id=?")
       .run(providerTurnId);
   });
-  assert.equal(activity(runId,next).state,"approval-expired");
+  assert.equal(activity(runId,next,{timedOut:true}).state,"approval-expired");
   assert.equal(activity(runId,next).denied,false);
   assert.doesNotMatch(JSON.stringify([first, second]), /secret|thread|turnId|command_execution/);
 });
@@ -118,4 +119,58 @@ test("v17 / a native retry cannot erase an earlier explicit refusal on the same 
   assert.equal(activity(runId,stage).denied,true);
   fixture({runId,stage:stage+"-unrelated",state:"submitted"});
   assert.equal(activity(runId,stage+"-unrelated").denied,false);
+});
+
+for(const mode of ["approved just before expiry","delivered after timeout","explicit cancel","missing delivery","wrong request","delivery failed","concurrent"]) {
+  test("v19 / approval lifecycle / "+mode,async()=>{
+    const stage="approval-"+mode, receipt=fixture({runId,stage,state:"cancelled"});
+    const read=()=>activity(runId,stage,{timedOut:true});
+    assert.equal(permissionAction(read()),"reissue");
+    if(mode==="explicit cancel"){
+      decide(receipt,"cancel");
+      assert.equal(read().permission,"cancelled");assert.equal(permissionAction(read()),"stop");return;
+    }
+    if(mode==="missing delivery" || mode==="wrong request"){
+      decide(receipt,"accept",mode==="missing delivery"?null:"succeeded","wrong");
+      assert.equal(read().permission,"unconfirmed");assert.equal(permissionAction(read()),"wait");return;
+    }
+    if(mode==="delivery failed"){
+      decide(receipt,"accept","failed");
+      assert.equal(read().permission,"delivery-failed");assert.equal(permissionAction(read()),"reissue");return;
+    }
+    if(mode==="concurrent"){
+      const second=fixture({runId,stage:"other",state:"cancelled"});
+      decide(second,"acceptForSession"); assert.equal(read().permission,"expired");
+      decide(receipt,"acceptAlways");assert.equal(read().permission,"approved");
+      assert.equal(activity(runId,"other").permission,"approved");
+      decide(second,"decline");assert.equal(read().permission,"approved");assert.equal(activity(runId,"other").denied,true);return;
+    }
+    if(mode==="approved just before expiry")decide(receipt);
+    const first=read();let ticks=0;
+    const after=await settlePermission(runId,stage,first,activity,async()=>{
+      if(++ticks===2 && mode==="delivered after timeout")decide(receipt);
+    });
+    assert.equal(after.permission,"approved");assert.equal(permissionAction(after),"continue");
+    assert.doesNotMatch(JSON.stringify(after),/secret|command_execution|providerTurnId|threadId/);
+  });
+}
+
+test("v19 / refusal during a settling timeout takes precedence over previous approval",async()=>{
+  const stage="late-decline",r=fixture({runId,stage,state:"cancelled"});
+  decide(r);
+  const after=await settlePermission(runId,stage,activity(runId,stage),activity,async()=>decide(r,"decline"));
+  assert.ok(after.denied);assert.equal(permissionAction(after),"stop");
+});
+
+test("v19 / simultaneous user stop cannot be relabelled as a timer interrupt",()=>{
+  const stage="stop-on-deadline",r=fixture({runId,stage,state:"cancelled"});
+  decide(r,"accept");
+  mutate(r.path,db=>db.prepare("UPDATE orchestration_v2_effect_outbox SET command_id='user-stop' WHERE thread_id=? AND effect_type='provider-turn.interrupt'").run(r.threadId));
+  const observed=activity(runId,stage,{timedOut:true});
+  assert.equal(observed.interruptOrigin,"external");assert.equal(permissionAction(observed),"stop");
+});
+test("v19 / absent interruption evidence provides no authority to redispatch",()=>{
+  const stage="unknown-interruption",r=fixture({runId,stage,state:"cancelled"});
+  mutate(r.path,db=>db.prepare("DELETE FROM orchestration_v2_effect_outbox WHERE thread_id=?").run(r.threadId));
+  assert.equal(permissionAction(activity(runId,stage,{timedOut:true})),"wait");
 });

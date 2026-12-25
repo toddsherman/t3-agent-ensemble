@@ -1,3 +1,8 @@
+---
+type: evidence
+title: Field notes
+description: What the measured and simulated exercises can establish.
+---
 # When one writer won
 
 I wanted to know if I could spend less time waiting for code and less time managing agents. Those are separate questions. I measured elapsed time on one real task. I didn’t measure my own attention.
@@ -18,6 +23,14 @@ That’s why I now ask the planner which rules have to be the same across files.
 ## A different reason to use a team
 
 In a separate exercise a cloud model planned a small export library. I simulated quota exhaustion after planning. Two real local OpenCode sessions implemented the pieces and a third integrated them. The result passed all 25 independent cases. That verified the handoff path under an injected failure. Real billing limits and reset messages remain a field test.
+
+## What survived an upgrade
+
+In a disposable Git project, two workers each made a commit. The coordinator combined them and the verifier timed out. I loaded the next workflow definition against the same T3 database, then ran the supervisor twice. It started one successor. The only agent it needed was the verifier, who checked the existing combined commit.
+
+This used real T3 scheduling, SQLite storage and Git operations with simulated agent replies. The test covers the original v20 definition handing work to v21 and a simulated future release reading the shared format. Separate tests changed the routing policy or the record format. Neither allowed a new worker to start. See the [engine exercises](../tests/delivery.mjs) and [receipt tests](../tests/continuity.mjs).
+
+In a separate small live exercise, Codex and Claude worked on a disposable project. A large planning message went through a private handoff, a specialist fixed an adjacent defect and the supervisor recovered from an injected interruption after integration. The final reviewer checked the inherited commit. That exercise stayed on one release. A live multi-hour project crossing an upgrade remains an open test.
 
 ## Reading that shaped the workflow
 

@@ -20,6 +20,7 @@ export function fixture({
   try {
     if (fresh) db.exec(`
       CREATE TABLE synthetic_activity_fixture(id);
+      CREATE TABLE orchestration_v2_effect_outbox(thread_id,effect_type,status,payload_json,command_id);
       CREATE TABLE workflow_steps(run_id, name, kind, thread_id, turn_id, PRIMARY KEY(run_id, name));
       CREATE TABLE orchestration_v2_projection_run_attempts(thread_id, run_id, attempt_id, attempt_ordinal);
       CREATE TABLE orchestration_v2_projection_provider_turns(thread_id, run_attempt_id, provider_turn_id,
@@ -49,6 +50,7 @@ export function fixture({
       insert("runtime_requests",threadId,providerTurnId,state === "tool-wait" ? "dynamic_tool_call" : "command",
         live ? "pending" : state === "cancelled" ? "cancelled" : "resolved", ago(592), live ? null : ago(0),
         JSON.stringify({feedback:"secret", ...(state === "denied" ? {decision:"decline"} : {})}));
+      db.prepare("INSERT INTO orchestration_v2_effect_outbox VALUES (?,?,?,?,?)").run(threadId,"provider-turn.interrupt","succeeded",JSON.stringify({providerTurnId}),"workflow:interrupt:"+threadId+":"+turnId+":123");
       item(1,"command_execution",live ? "running" : "interrupted",live ? 592 : 0,{input:"secret"});
     }
     if (state === "productive") item(1,"file_change","completed",3,{fileName:"secret"});
@@ -59,4 +61,19 @@ export function fixture({
   } finally {
     db.close();
   }
+}
+
+// Write the projection and provider response effect independently. The
+// production adapter never has a writer and only reads its scoped snapshot.
+export function decide({path,threadId,providerTurnId},decision="accept",status="succeeded",requestId=providerTurnId){
+  if(!realpathSync(path).startsWith(realpathSync(tmpdir())+sep))throw Error("Disposable profiles only");
+  const db=new DatabaseSync(path);
+  try {
+    db.prepare("SELECT id FROM synthetic_activity_fixture").all();
+
+    db.prepare("UPDATE orchestration_v2_projection_runtime_requests SET status='resolved',payload_json=? WHERE thread_id=? AND provider_turn_id=?")
+      .run(JSON.stringify({decision,id:providerTurnId}),threadId,providerTurnId);
+    if(status)db.prepare("INSERT INTO orchestration_v2_effect_outbox VALUES(?,?,?,?,'response')")
+      .run(threadId,"runtime-request.respond",status,JSON.stringify({decision,requestId}));
+  } finally {db.close();}
 }
